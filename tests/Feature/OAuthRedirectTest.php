@@ -225,4 +225,141 @@ class OAuthRedirectTest extends TestCase
             $callbackUrl
         );
     }
+
+    /**
+     * Mobile OAuth start sends the exact registered redirect_uri to Microsoft.
+     * The mocked Socialite chain captures the URL passed to redirectUrl().
+     */
+    public function test_mobile_oauth_start_sends_registered_redirect_uri(): void
+    {
+        $captured = new class {
+            public ?string $redirectUrl = null;
+        };
+
+        Socialite::shouldReceive('driver->stateless->redirectUrl')
+            ->andReturnUsing(function (string $url) use ($captured) {
+                $captured->redirectUrl = $url;
+
+                return new class {
+                    public function redirect()
+                    {
+                        return new class {
+                            public function getTargetUrl(): string
+                            {
+                                return 'https://login.microsoftonline.com/auth';
+                            }
+                        };
+                    }
+                };
+            });
+
+        $this->getJson('/api/auth/microsoft/start')->assertOk();
+
+        $this->assertSame(
+            'http://localhost:8000/api/auth/microsoft/callback',
+            $captured->redirectUrl
+        );
+    }
+
+    /**
+     * Mobile OAuth callback uses the same redirect_uri for the token exchange.
+     */
+    public function test_mobile_oauth_callback_uses_same_redirect_uri(): void
+    {
+        $state = $this->getJson('/api/auth/microsoft/start')->json('state');
+
+        $captured = new class {
+            public ?string $redirectUrl = null;
+        };
+
+        $socialiteUser = (new SocialiteUser)->setRaw([])->map([
+            'id' => 'ms-id-same-uri',
+            'name' => 'Same URI',
+            'email' => 'same@example.com',
+        ]);
+
+        Socialite::shouldReceive('driver->stateless->redirectUrl')
+            ->andReturnUsing(function (string $url) use ($captured, $socialiteUser) {
+                $captured->redirectUrl = $url;
+
+                return new class($socialiteUser) {
+                    public function __construct(private $user) {}
+
+                    public function user()
+                    {
+                        return $this->user;
+                    }
+                };
+            });
+
+        $this->getJson("/api/auth/microsoft/callback?state={$state}&code=x")
+            ->assertOk()
+            ->assertSee('Signed in.');
+
+        $this->assertSame(
+            'http://localhost:8000/api/auth/microsoft/callback',
+            $captured->redirectUrl
+        );
+    }
+
+    /**
+     * Mobile OAuth start and callback do not depend on the incoming request
+     * hostname. A request to a different host still sends the registered URI.
+     */
+    public function test_mobile_oauth_does_not_depend_on_request_hostname(): void
+    {
+        $captured = new class {
+            public ?string $redirectUrl = null;
+        };
+
+        Socialite::shouldReceive('driver->stateless->redirectUrl')
+            ->andReturnUsing(function (string $url) use ($captured) {
+                $captured->redirectUrl = $url;
+
+                return new class {
+                    public function redirect()
+                    {
+                        return new class {
+                            public function getTargetUrl(): string
+                            {
+                                return 'https://login.microsoftonline.com/auth';
+                            }
+                        };
+                    }
+                };
+            });
+
+        // Simulate a physical device hitting the server through a tunnel or
+        // a different hostname. The redirect_uri must stay the registered one.
+        $this->withServerVariables(['HTTP_HOST' => '10.0.0.5:8000'])
+             ->getJson('/api/auth/microsoft/start')
+             ->assertOk();
+
+        $this->assertSame(
+            'http://localhost:8000/api/auth/microsoft/callback',
+            $captured->redirectUrl
+        );
+    }
+
+    /**
+     * Web OAuth continues using the WEB callback URI, not the mobile one.
+     */
+    public function test_web_oauth_still_uses_web_callback_uri(): void
+    {
+        $this->assertSame(
+            'http://localhost:8000/auth/microsoft/callback',
+            config('services.microsoft.redirect')
+        );
+    }
+
+    /**
+     * Mobile config resolves to the expected registered URI.
+     */
+    public function test_mobile_config_resolves_to_registered_uri(): void
+    {
+        $this->assertSame(
+            'http://localhost:8000/api/auth/microsoft/callback',
+            config('services.microsoft.mobile_redirect')
+        );
+    }
 }

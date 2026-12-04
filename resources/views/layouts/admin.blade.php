@@ -17,7 +17,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="{{ asset('css/admin.css') }}">
+<link id="adminStyles" rel="stylesheet" href="{{ asset('css/admin.css') }}">
 </head>
 <body>
 @include('auth-loading')
@@ -45,6 +45,7 @@
     </div>
 </footer>
 
+{{-- Optional Leaflet assets load after dashboard startup, without blocking these scripts. --}}
 <script src="{{ asset('js/admin.js') }}"></script>
 <script src="{{ asset('js/ui-enhancements.js') }}"></script>
 </body>

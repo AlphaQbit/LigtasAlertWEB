@@ -244,6 +244,8 @@ body {
     transition: all 0.2s ease;
 }
 .alert-card:hover { box-shadow: var(--shadow-md); }
+.alert-map-action { flex: none; align-self: flex-start; }
+.alert-map-action:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
 .alert-card.active { background: #FFF3F2; border-color: #F6B8B4; border-left-color: var(--primary); }
 .alert-card.acknowledged { background: #FFFBF1; border-color: #F7D9A0; border-left-color: var(--warning); }
 .alert-card.resolved { background: #F3FBF6; border-color: #CDEBD8; }
@@ -1241,4 +1243,57 @@ body { display: flex; flex-direction: column; min-height: 100vh; min-height: 100
 .sf-logo-tile img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 9px; }
 @media (max-width: 768px) {
     .sf-college { justify-content: center; }
+}
+
+/* =========================================================================
+   Incident map (Leaflet + OpenStreetMap). Development tiles only; swap the
+   provider through #incidentMap[data-tile-url] before production.
+   ========================================================================= */
+.map-section { padding: 1.25rem; background: var(--surface); border: 1px solid var(--border); border-radius: 22px; box-shadow: var(--card-shadow); }
+.map-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.5rem 1rem; }
+.map-heading .section-title { margin-bottom: 0; }
+.map-note { max-width: 46ch; color: var(--text-secondary); font-size: 0.8rem; text-align: right; }
+
+.incident-map {
+    height: clamp(320px, 46vh, 520px);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    background: var(--soft);
+    font-family: var(--font-body);
+    z-index: 0; /* keeps Leaflet panes below the sticky header */
+}
+.incident-map.map-unavailable { display: grid; place-items: center; padding: 1.5rem; color: var(--text-secondary); font-size: 0.9rem; text-align: center; }
+.map-tile-status { margin: 0; color: var(--text-secondary); font-size: 0.9rem; }
+.map-tile-status:not(:empty) { margin-top: 0.75rem; }
+
+/* Markers follow the existing status colours; no animation. */
+.incident-marker { width: 18px; height: 18px; border: 3px solid #fff; border-radius: 50%; background: var(--danger); box-shadow: 0 0 0 1px rgba(0, 0, 0, .28), 0 4px 10px rgba(0, 0, 0, .32); }
+.incident-marker.responding { background: var(--info); }
+.incident-marker.acknowledged { background: var(--warning); }
+/* Invisible 28x28 hit area: keeps the 18px dot but meets the 24px target size. */
+.incident-marker::after { content: ""; position: absolute; top: 50%; left: 50%; width: 28px; height: 28px; transform: translate(-50%, -50%); border-radius: 50%; }
+.incident-marker:focus-visible { outline: 3px solid rgba(59, 130, 246, .9); outline-offset: 2px; }
+
+/* Marker popup (built from DOM nodes, so these are layout styles only). */
+.incident-popup { min-width: 190px; font-size: 0.85rem; }
+.incident-popup strong { display: block; margin-bottom: 0.4rem; font-family: var(--font-display); font-size: 0.95rem; letter-spacing: -0.02em; }
+.incident-popup-row { display: flex; justify-content: space-between; gap: 1rem; padding: 0.12rem 0; }
+.incident-popup-row span:first-child { color: var(--text-secondary); }
+.incident-popup-row span:last-child { font-weight: 600; text-align: right; }
+
+/* Temporary highlight when a marker focuses its alert card. */
+.alert-card--focused { outline: 3px solid var(--primary); outline-offset: 3px; box-shadow: var(--shadow-md); }
+
+/* Dark theme: Leaflet chrome follows the dashboard palette. */
+[data-theme="dark"] .leaflet-container { background: #0B1220; }
+[data-theme="dark"] .leaflet-popup-content-wrapper,
+[data-theme="dark"] .leaflet-popup-tip { background: var(--surface); color: var(--text-primary); }
+[data-theme="dark"] .leaflet-bar a { background: var(--surface); color: var(--text-primary); border-color: var(--border); }
+[data-theme="dark"] .leaflet-bar a:hover { background: var(--field); }
+[data-theme="dark"] .leaflet-control-attribution { background: rgba(16, 25, 42, .88); color: var(--text-secondary); }
+[data-theme="dark"] .leaflet-control-attribution a { color: #93C5FD; }
+
+@media (max-width: 768px) {
+    .map-section { padding: 1rem; }
+    .map-note { max-width: none; text-align: left; }
 }

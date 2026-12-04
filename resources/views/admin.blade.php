@@ -79,6 +79,22 @@
                 </div>
             </div>
 
+            <div class="alerts-section map-section">
+                <div class="map-heading">
+                    <div class="section-title">Live Incident Map</div>
+                    <p class="map-note">
+                        Markers appear only for alerts with reported coordinates.
+                        Development tiles: OpenStreetMap &mdash; select a licensed tile provider before production.
+                    </p>
+                </div>
+                {{-- Tile URL is configurable here. Public OSM tiles are for development only. --}}
+                <div id="incidentMap" class="incident-map"
+                     data-tile-url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+                      role="region" aria-label="Live incident map"></div>
+                <p id="mapTileStatus" class="map-tile-status"
+                   role="status" aria-live="polite" aria-atomic="true"></p>
+            </div>
+
             <div class="alerts-section">
                 <div class="section-title">Active Incidents</div>
                 <div class="alerts-grid" id="alertsGrid">

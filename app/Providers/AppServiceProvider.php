@@ -69,14 +69,16 @@ class AppServiceProvider extends ServiceProvider
         // - The IP-based fallback is NOT a reliable per-client limit because all
         //   clients behind a shared-NAT platform share one egress IP. This is a
         //   conservative flood-abuse limit, not a precise per-client limit.
-        // - A 5/min limit is conservative enough for alpha testing with few testers,
-        //   but will block legitimate users behind shared NAT if they exceed it.
+        // - 60/min (1/sec) for unauthenticated requests allows normal OAuth flows
+        //   including retries and page refreshes, while still protecting against
+        //   automated abuse. The callback requires a valid OAuth state parameter
+        //   which prevents automated abuse of the callback endpoint.
         RateLimiter::for('oauth', function (Request $request) {
             $user = $request->user() ?? $request->user('sanctum');
             if ($user) {
                 return Limit::perMinute(30)->by($user->id);
             }
-            return Limit::perMinute(5)->by($request->ip());
+            return Limit::perMinute(60)->by($request->ip());
         });
     }
 }

@@ -18,11 +18,11 @@ class RateLimitTest extends TestCase
     }
 
     /**
-     * OAuth start endpoint is rate-limited at 5 requests/min/IP.
+     * OAuth start endpoint is rate-limited at 60 requests/min/IP.
      */
     public function test_microsoft_oauth_start_is_rate_limited(): void
     {
-        for ($i = 0; $i < 5; $i++) {
+        for ($i = 0; $i < 60; $i++) {
             $this->getJson('/api/auth/microsoft/start')->assertOk();
         }
 
@@ -30,12 +30,12 @@ class RateLimitTest extends TestCase
     }
 
     /**
-     * Microsoft OAuth callback is rate-limited at 5 requests/min/IP.
+     * Microsoft OAuth callback is rate-limited at 60 requests/min/IP.
      */
     public function test_microsoft_oauth_callback_is_rate_limited(): void
     {
         // Exhaust the limit with start requests (same limiter, same IP bucket)
-        for ($i = 0; $i < 5; $i++) {
+        for ($i = 0; $i < 60; $i++) {
             $this->getJson('/api/auth/microsoft/start')->assertOk();
         }
 

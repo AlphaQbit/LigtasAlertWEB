@@ -2,8 +2,10 @@
 
 namespace App\Http\Requests;
 
+use Closure;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 class StoreAlertRequest extends FormRequest
 {
@@ -21,11 +23,35 @@ class StoreAlertRequest extends FormRequest
      */
     public function rules(): array
     {
+        $finiteNumber = static function (string $attribute, mixed $value, Closure $fail): void {
+            // Reject underflow too: PostgreSQL parses the original numeric string on insert.
+            if (! is_numeric($value) || filter_var($value, FILTER_VALIDATE_FLOAT) === false) {
+                $fail('The :attribute must be a finite number.');
+            }
+        };
+        $withoutCoordinates = $this->input('latitude') === null && $this->input('longitude') === null;
+
         return [
             'facility' => ['required', 'string', 'max:255'],
             'type' => ['required', 'string', 'max:255'],
             'location' => ['required', 'string', 'max:255'],
             'details' => ['nullable', 'string', 'max:2000'],
+            'latitude' => [
+                'bail', 'nullable', 'required_with:longitude,location_accuracy,location_source',
+                'numeric', $finiteNumber, 'between:-90,90',
+            ],
+            'longitude' => [
+                'bail', 'nullable', 'required_with:latitude,location_accuracy,location_source',
+                'numeric', $finiteNumber, 'between:-180,180',
+            ],
+            'location_accuracy' => [
+                'bail', 'nullable', 'numeric', $finiteNumber, 'gt:0',
+                Rule::prohibitedIf($withoutCoordinates || $this->input('location_source') === 'manual_pin'),
+            ],
+            'location_source' => [
+                'bail', 'nullable', 'required_with:latitude,longitude', 'string', 'in:gps,manual_pin',
+                Rule::prohibitedIf($withoutCoordinates),
+            ],
         ];
     }
 

@@ -8,7 +8,8 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 
-#[Fillable(['user_id', 'facility', 'type', 'location', 'details', 'status'])]
+#[Fillable(['user_id', 'facility', 'type', 'location', 'details', 'status',
+    'latitude', 'longitude', 'location_accuracy', 'location_source'])]
 class Alert extends Model
 {
     /** @use HasFactory<AlertFactory> */
@@ -48,6 +49,9 @@ class Alert extends Model
     protected function casts(): array
     {
         return [
+            'latitude' => 'double',
+            'longitude' => 'double',
+            'location_accuracy' => 'double',
             'acknowledged_at' => 'datetime',
             'resolved_at' => 'datetime',
         ];

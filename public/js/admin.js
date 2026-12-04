@@ -3,6 +3,9 @@
 // setInterval for a server-sent event stream if you need sub-second updates.
 const POLL_MS = 5000;
 
+let pollTimer = null;
+let refreshInFlight = false;
+
 const STATUS_LABELS = {
     active: 'Active',
     responding: 'Responding',
@@ -34,6 +37,11 @@ function escapeHtml(value) {
     const div = document.createElement('div');
     div.textContent = value ?? '';
     return div.innerHTML;
+}
+
+// escapeHtml leaves quotes intact, so attribute values need their own escape.
+function escapeAttr(value) {
+    return escapeHtml(value).replace(/"/g, '&quot;');
 }
 
 function relativeTime(iso) {
@@ -179,8 +187,16 @@ function renderAlertCards(alerts, grid, emptyMessage, includeActions) {
                         <span class="detail-value">${relativeTime(alert.resolved_at)}</span>
                     </div>` : '';
 
+        const mapHint = incidentCoords(alert) ? '' : ', no map location';
+        const mapAction = includeActions
+            ? `<button type="button" class="btn alert-map-action" data-view-map="${escapeAttr(alert.id)}"
+                       aria-label="${escapeAttr(`View on map: ${alert.type} — ${alert.facility}, ${alert.location}${mapHint}`)}">
+                   ${mapHint ? 'View on map (no location reported)' : 'View on map'}
+               </button>`
+            : '';
+
         return `
-            <div class="alert-card ${escapeHtml(alert.status)}">
+            <article class="alert-card ${escapeHtml(alert.status)}" id="alert-card-${escapeHtml(alert.id)}" data-alert-id="${escapeHtml(alert.id)}">
                 <div class="alert-header">
                     <div class="alert-type">${escapeHtml(alert.type)}</div>
                     <span class="badge ${escapeHtml(alert.status)}">${STATUS_LABELS[alert.status] ?? alert.status}</span>
@@ -205,8 +221,9 @@ function renderAlertCards(alerts, grid, emptyMessage, includeActions) {
                     </div>
                     ${resolvedAt}
                 </div>
+                ${mapAction}
                 ${actions ? `<div class="alert-actions">${actions}</div>` : ''}
-            </div>`;
+            </article>`;
     }).join('');
 }
 
@@ -246,7 +263,298 @@ function renderActivity(alerts) {
         </div>`).join('');
 }
 
+/* ---------------------------------------------------------------------------
+ * Incident map. Leaflet 1.9.4 with OpenStreetMap tiles. Public OSM tiles are
+ * acceptable for development only: they carry no SLA and have a usage policy.
+ * Choose a licensed production tile provider before deployment and point
+ * #incidentMap's data-tile-url at it. No API keys live in this file.
+ * ------------------------------------------------------------------------- */
+const MAP_CENTER = [15.241652673917553, 120.56758437427484];
+const MAP_ZOOM = 16;
+const DEFAULT_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const TILE_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+const MAP_STATUS_TONES = ['active', 'responding', 'acknowledged'];
+
+let incidentMap = null;
+const incidentMarkers = new Map();
+let mapAssetsState = 'idle';
+
+function loadMapAssets() {
+    if (mapAssetsState !== 'idle' || !document.getElementById('incidentMap')) return;
+    mapAssetsState = 'loading';
+
+    const styles = document.createElement('link');
+    styles.rel = 'stylesheet';
+    styles.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+    const script = document.createElement('script');
+    script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+    script.async = true;
+
+    const loaded = element => new Promise((resolve, reject) => {
+        element.addEventListener('load', resolve, { once: true });
+        element.addEventListener('error', reject, { once: true });
+    });
+    Promise.all([loaded(styles), loaded(script)]).then(
+        () => { mapAssetsState = 'ready'; },
+        () => {
+            mapAssetsState = 'failed';
+            markMapUnavailable('Map unavailable — mapping assets could not be loaded. Incident details remain available below.');
+        },
+    );
+
+    // Keep Leaflet styles before local overrides, without gating dashboard startup.
+    document.head.insertBefore(styles, document.getElementById('adminStyles'));
+    document.head.appendChild(script);
+}
+
+// Only real, in-range coordinates become markers. Nulls are never replaced
+// with the campus centre or any other guess.
+function incidentCoords(alert) {
+    if (alert.latitude == null || alert.longitude == null) return null;
+
+    const lat = Number(alert.latitude);
+    const lng = Number(alert.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+
+    return { lat, lng };
+}
+
+function setMapTileStatus(message) {
+    const status = document.getElementById('mapTileStatus');
+    if (status && status.textContent !== message) status.textContent = message;
+}
+
+function trackMapTiles(layer) {
+    const tiles = new Map();
+    const update = () => {
+        const states = [...tiles.values()];
+        if (states.includes('failed')) {
+            setMapTileStatus('Some map tiles could not load. Alert information remains accessible.');
+        } else if (states.length && states.every(state => state === 'loaded')) {
+            setMapTileStatus('');
+        }
+    };
+    const recordResult = (tile, state) => {
+        // A late event from an unloaded image must not revive an obsolete error.
+        if (!tiles.has(tile)) return;
+        tiles.set(tile, state);
+        update();
+    };
+    layer.on('tileloadstart', ({ tile }) => { tiles.set(tile, 'pending'); });
+    layer.on('tileerror', ({ tile }) => recordResult(tile, 'failed'));
+    layer.on('tileload', ({ tile }) => recordResult(tile, 'loaded'));
+    layer.on('tileunload tileabort', ({ tile }) => {
+        tiles.delete(tile);
+        update();
+    });
+}
+
+function markMapUnavailable(message) {
+    const container = document.getElementById('incidentMap');
+    if (!container) return;
+
+    setMapTileStatus('');
+    container.dataset.mapFallback = '1';
+    container.classList.add('map-unavailable');
+    container.textContent = message;
+}
+
+function initMap() {
+    if (incidentMap) return incidentMap;
+
+    const container = document.getElementById('incidentMap');
+    if (!container) return null;
+
+    if (mapAssetsState !== 'ready') {
+        markMapUnavailable(mapAssetsState === 'failed'
+            ? 'Map unavailable — mapping assets could not be loaded. Incident details remain available below.'
+            : 'Map loading — incident details remain available below.');
+        return null;
+    }
+
+    if (typeof window.L === 'undefined') {
+        markMapUnavailable('Map unavailable — the mapping library could not be loaded.');
+        return null;
+    }
+
+    if (container.dataset.mapFallback) {
+        container.textContent = '';
+        container.classList.remove('map-unavailable');
+        delete container.dataset.mapFallback;
+    }
+
+    try {
+        incidentMap = window.L.map(container, { scrollWheelZoom: false })
+            .setView(MAP_CENTER, MAP_ZOOM);
+        const layer = window.L.tileLayer(container.dataset.tileUrl || DEFAULT_TILE_URL, {
+            attribution: TILE_ATTRIBUTION,
+            maxZoom: 19,
+        });
+        trackMapTiles(layer);
+        layer.addTo(incidentMap);
+    } catch (error) {
+        console.warn('Incident map failed to initialise:', error);
+        incidentMap = null;
+        markMapUnavailable('Map unavailable — the map could not be initialised.');
+    }
+
+    return incidentMap;
+}
+
+function markerIcon(status) {
+    const tone = MAP_STATUS_TONES.includes(status) ? status : 'active';
+    return window.L.divIcon({
+        className: `incident-marker ${tone}`,
+        iconSize: [18, 18],
+        iconAnchor: [9, 9],
+        popupAnchor: [0, -10],
+    });
+}
+
+function sourceLabel(source) {
+    return { gps: 'GPS', manual_pin: 'Manual pin' }[source] || '—';
+}
+
+// Built as DOM nodes, not an HTML string, so incident text can never inject markup.
+function popupContent(alert) {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'incident-popup';
+
+    const title = document.createElement('strong');
+    title.textContent = alert.type || 'Incident';
+    wrapper.appendChild(title);
+
+    const rows = [
+        ['Facility', alert.facility],
+        ['Location', alert.location],
+        ['Status', STATUS_LABELS[alert.status] ?? alert.status],
+        ['Sent', formatIso(alert.created_at)],
+        ['Source', sourceLabel(alert.location_source)],
+    ];
+    if (alert.location_source === 'gps' && alert.location_accuracy != null) {
+        rows.push(['Accuracy', `${Math.round(Number(alert.location_accuracy))} m`]);
+    }
+
+    rows.forEach(([label, value]) => {
+        if (value == null || value === '') return;
+
+        const row = document.createElement('div');
+        row.className = 'incident-popup-row';
+        const key = document.createElement('span');
+        key.textContent = label;
+        const val = document.createElement('span');
+        val.textContent = String(value);
+        row.append(key, val);
+        wrapper.appendChild(row);
+    });
+
+    return wrapper;
+}
+
+function updateMarkers(alerts) {
+    const map = initMap();
+    if (!map) return;
+
+    const visible = new Set();
+
+    try {
+        alerts.forEach(alert => {
+            // Resolved incidents leave the active map.
+            if (alert.status === 'resolved') return;
+
+            const coords = incidentCoords(alert);
+            if (!coords) return;
+
+            const key = String(alert.id);
+            visible.add(key);
+
+            let marker = incidentMarkers.get(key);
+            if (!marker) {
+                marker = window.L.marker([coords.lat, coords.lng], {
+                    icon: markerIcon(alert.status),
+                    title: `${alert.type ?? 'Incident'} — ${alert.location ?? ''}`.trim(),
+                })
+                    .addTo(map)
+                    .on('click', () => focusAlertCard(alert.id))
+                    .bindPopup(popupContent(alert));
+                marker._ligtasStatus = alert.status;
+                incidentMarkers.set(key, marker);
+            } else {
+                marker.setLatLng([coords.lat, coords.lng]);
+                if (marker._ligtasStatus !== alert.status) {
+                    marker.setIcon(markerIcon(alert.status));
+                    marker._ligtasStatus = alert.status;
+                }
+                marker.setPopupContent(popupContent(alert));
+            }
+        });
+
+        incidentMarkers.forEach((marker, key) => {
+            if (visible.has(key)) return;
+            marker.remove();
+            incidentMarkers.delete(key);
+        });
+    } catch (error) {
+        console.warn('Incident markers could not update:', error);
+    }
+}
+
+function focusIncident(alertId) {
+    if (!incidentMap) {
+        toast('Map is unavailable right now.', true);
+        return;
+    }
+
+    const marker = incidentMarkers.get(String(alertId));
+    if (!marker) {
+        toast('No map location reported for this alert.');
+        return;
+    }
+
+    incidentMap.setView(marker.getLatLng(), Math.max(incidentMap.getZoom(), 17));
+    marker.openPopup();
+    marker.getElement()?.focus();
+}
+
+function focusAlertCard(alertId) {
+    const card = document.getElementById(`alert-card-${alertId}`);
+    if (!card) return;
+
+    document.querySelectorAll('.alert-card--focused').forEach(el => el.classList.remove('alert-card--focused'));
+    card.classList.add('alert-card--focused');
+    card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setTimeout(() => card.classList.remove('alert-card--focused'), 2400);
+}
+
+// Polling rebuilds the alert grid, so remember and restore keyboard focus:
+// otherwise focus is lost every 5 seconds while tabbing through cards.
+function alertFocusKey() {
+    const el = document.activeElement;
+    const card = el?.closest?.('#alertsGrid .alert-card[data-alert-id]');
+    if (!card) return null;
+
+    return {
+        alertId: card.dataset.alertId,
+        nextStatus: el.dataset.nextStatus || '',
+    };
+}
+
+function restoreAlertFocus(key) {
+    if (!key) return;
+
+    const grid = document.getElementById('alertsGrid');
+    const target = (key.nextStatus
+        ? grid?.querySelector(`[data-alert-id="${key.alertId}"][data-next-status="${key.nextStatus}"]`)
+        : null) || grid?.querySelector(`[data-view-map="${key.alertId}"]`);
+
+    target?.focus({ preventScroll: true });
+}
+
 async function refresh() {
+    if (refreshInFlight) return;
+    refreshInFlight = true;
+
     const facility = document.getElementById('facility')?.value;
     const query = facility && facility !== 'all' ? `?facility=${encodeURIComponent(facility)}` : '';
 
@@ -263,15 +571,41 @@ async function refresh() {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
         const payload = await response.json();
+        const focusKey = alertFocusKey();
         populateFacilities([...payload.data, ...payload.history]);
         renderStats(payload.stats);
         renderAlerts(payload.data);
         renderHistory(payload.history);
         renderActivity(payload.data);
+        restoreAlertFocus(focusKey);
+        updateMarkers(payload.data);
     } catch (error) {
         toast(`Could not reach the server: ${error.message}`, true);
+    } finally {
+        refreshInFlight = false;
     }
 }
+
+function startPolling() {
+    if (pollTimer !== null || document.hidden) return;
+    pollTimer = setInterval(refresh, POLL_MS);
+}
+
+function stopPolling() {
+    if (pollTimer === null) return;
+    clearInterval(pollTimer);
+    pollTimer = null;
+}
+
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+        stopPolling();
+        return;
+    }
+
+    startPolling();
+    refresh();
+});
 
 async function updateStatus(alertId, status) {
     try {
@@ -310,6 +644,11 @@ function switchTab(tabName) {
 
     if (tabName === 'reports') {
         loadReports();
+    }
+
+    // Leaflet cannot measure a container that was hidden; recalculate after showing.
+    if (tabName === 'dashboard' && incidentMap) {
+        incidentMap.invalidateSize();
     }
 }
 
@@ -377,7 +716,11 @@ function init() {
         if (button) {
             button.disabled = true;
             updateStatus(button.dataset.alertId, button.dataset.nextStatus);
+            return;
         }
+
+        const mapButton = event.target.closest('[data-view-map]');
+        if (mapButton) focusIncident(mapButton.dataset.viewMap);
     });
 
     document.getElementById('facility')?.addEventListener('change', refresh);
@@ -392,7 +735,8 @@ function init() {
     });
 
     refresh();
-    setInterval(refresh, POLL_MS);
+    startPolling();
+    loadMapAssets();
 }
 
 document.addEventListener('DOMContentLoaded', init);

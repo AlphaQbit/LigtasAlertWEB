@@ -32,6 +32,19 @@ class AuthController extends Controller
      */
     private const MICROSOFT_REDIRECT_PATH = '/api/auth/microsoft/callback';
 
+    /**
+     * The exact redirect_uri Microsoft expects for the mobile flow.
+     *
+     * This is the value actually sent to Microsoft, not a request-derived
+     * hostname. Using a dynamically generated host would break the
+     * registered URI on a physical Android device where the browser never
+     * hits 127.0.0.1:8000. The WEB flow keeps its own MICROSOFT_REDIRECT_URI.
+     */
+    private function mobileRedirectUri(): string
+    {
+        return config('services.microsoft.mobile_redirect', url(self::MICROSOFT_REDIRECT_PATH));
+    }
+
     public function register(Request $request): JsonResponse
     {
         $validated = $request->validate([
@@ -98,7 +111,7 @@ class AuthController extends Controller
 
         $url = Socialite::driver('microsoft')
             ->stateless()
-            ->redirectUrl(url(self::MICROSOFT_REDIRECT_PATH))
+            ->redirectUrl($this->mobileRedirectUri())
             ->redirect();
 
         // The provider is stateless, so its URL has no state param. We carry
@@ -132,7 +145,7 @@ class AuthController extends Controller
         try {
             $microsoftUser = Socialite::driver('microsoft')
                 ->stateless()
-                ->redirectUrl(url(self::MICROSOFT_REDIRECT_PATH))
+                ->redirectUrl($this->mobileRedirectUri())
                 ->user();
         } catch (Throwable $exception) {
             report($exception);
